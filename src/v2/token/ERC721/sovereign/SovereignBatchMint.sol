@@ -257,9 +257,8 @@ contract SovereignBatchMint is
    * @dev See {IERC721-getApproved}.
    */
   function getApproved(uint256 _tokenId) public view virtual override returns (address) {
-    address receiver = royaltyReceivers[_tokenId];
     (bool wasBatchMinted, , ) = _batchMintInfo(_tokenId);
-    bool exists = (wasBatchMinted || receiver != address(0)) && !tokensBurned[_tokenId];
+    bool exists = (wasBatchMinted || ERC721Upgradeable._exists(_tokenId)) && !tokensBurned[_tokenId];
 
     require(exists, "ERC721: approved query for nonexistent token");
 
