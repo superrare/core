@@ -81,6 +81,29 @@ contract SovereignBatchMintTest is Test {
     vm.stopPrank();
   }
 
+  function test_ApprovedTransfersWorkWithZeroRoyaltyReceiver() public {
+    vm.startPrank(CREATOR);
+    sovereignNFT.mintTo(TOKEN_URI, USER1, address(0));
+    sovereignNFT.mintTo(TOKEN_URI, USER1, address(0));
+    vm.stopPrank();
+
+    (address royaltyReceiver, uint256 royaltyAmount) = sovereignNFT.royaltyInfo(1, 100);
+    assertEq(royaltyReceiver, CREATOR);
+    assertEq(royaltyAmount, 10);
+
+    vm.prank(USER1);
+    sovereignNFT.approve(USER2, 1);
+    vm.prank(USER2);
+    sovereignNFT.transferFrom(USER1, USER2, 1);
+    assertEq(sovereignNFT.ownerOf(1), USER2);
+
+    vm.prank(USER1);
+    sovereignNFT.setApprovalForAll(USER2, true);
+    vm.prank(USER2);
+    sovereignNFT.transferFrom(USER1, USER2, 2);
+    assertEq(sovereignNFT.ownerOf(2), USER2);
+  }
+
   function test_BatchMint() public {
     vm.startPrank(CREATOR);
 
