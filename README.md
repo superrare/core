@@ -160,6 +160,10 @@ Use this when you want a creator collection that works seamlessly with the broad
 
 The contract owner is the "owner of record" for unminted prepped tokens, which is what makes them listable before they exist on-chain.
 
+Reserved tokens support `approve` and `getApproved` before materialization. The owner, a per-token delegate, or an approved-for-all operator can transfer them. Only the collection owner can cancel an unmaterialized token. Once materialized, the holder or either type of approved delegate can burn it.
+
+Changing collection ownership assigns reserved tokens to the new collection owner and invalidates their old per-token approvals, including when ownership later returns to an earlier owner. Materialized tokens retain their holders and approvals. Transferring collection ownership to the same address does not invalidate approvals.
+
 ### Choosing between `SovereignBatchMint` and `LazySovereignBatchMint`
 
 Both contracts let a creator reserve a contiguous range of token IDs with a base URI, and in both cases the underlying ERC-721 storage isn't actually written until each token is first transferred. **The meaningful difference is what events get emitted, and therefore who can see the tokens.**
@@ -304,3 +308,19 @@ make build
 ```bash
 forge test
 ```
+
+The V2 collection suites use real token contracts and include parameterized fuzz tests, stateful ownership/supply/approval models, ownership handoffs, and accepting/rejecting ERC721 receiver callbacks:
+
+```bash
+FOUNDRY_INVARIANT_RUNS=128 FOUNDRY_INVARIANT_DEPTH=64 \
+  FOUNDRY_INVARIANT_FAIL_ON_REVERT=true \
+  forge test --match-path 'src/test/v2/token/ERC721/sovereign/*.t.sol' -vv
+```
+
+The settlement suite deploys collection factories and the production batch marketplace, approval managers, payment contract, settings, and royalty engine. It verifies primary sales, secondary royalties, and approval-revocation rollback in ETH and ERC20 without a fork or payout mocks:
+
+```bash
+forge test --match-path src/test/v2/marketplace/SovereignBatchMintSettlement.t.sol -vv
+```
+
+These suites cover local protocol behavior, not deployed implementation addresses, frontend flows, staking pools, or royalty override/fallback integrations. Existing collection clones do not upgrade when a factory's implementation pointer changes.

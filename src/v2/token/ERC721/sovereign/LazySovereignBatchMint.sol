@@ -61,6 +61,10 @@ contract LazySovereignBatchMint is
   // Mapping for overridden batch token URIs
   mapping(uint256 => string) private _overriddenBatchURIs;
 
+  // Reserved-token approvals are valid only within one collection ownership generation.
+  uint256 private _ownershipEpoch;
+  mapping(uint256 => uint256) private _tokenApprovalEpochs;
+
   event ContractDisabled(address indexed user);
   event TokenURIUpdated(uint256 indexed tokenId, string newURI);
   event BatchBaseURIUpdated(uint256 indexed batchIndex, string newBaseURI);
@@ -137,13 +141,10 @@ contract LazySovereignBatchMint is
       return;
     }
 
-    // Token exists - standard burn flow
-    // Clear any existing approval to prevent stale approvals if token IDs are reused
+    // Authorize before clearing the custom approval used by per-token delegates.
+    ERC721BurnableUpgradeable.burn(_tokenId);
     _tokenApprovals[_tokenId] = address(0);
     totalSupplyCounter.decrement();
-    // Call parent burn (which checks ownership via _isApprovedOrOwner)
-    ERC721BurnableUpgradeable.burn(_tokenId);
-    // Mark as burned after parent burn completes (parent burn deletes token, but we track burned state for lazy tokens)
     tokensBurned[_tokenId] = true;
   }
 
@@ -240,13 +241,19 @@ contract LazySovereignBatchMint is
     _approve(to, tokenId);
   }
 
+  function _transferOwnership(address newOwner) internal virtual override {
+    if (newOwner != owner()) {
+      _ownershipEpoch++;
+    }
+    super._transferOwnership(newOwner);
+  }
+
   function _isApprovedOrOwner(address _spender, uint256 _tokenId) internal view virtual override returns (bool) {
     (bool isLazyToken, , ) = _batchMintInfo(_tokenId);
 
-    // Handle unminted lazy tokens - owner can transfer them
+    // Reserved tokens support the same delegates as materialized tokens.
     if (isLazyToken && !ERC721Upgradeable._exists(_tokenId) && !tokensBurned[_tokenId]) {
-      // For unminted lazy tokens, check if spender is owner or approved for all
-      return (_spender == owner() || isApprovedForAll(owner(), _spender));
+      return (_spender == owner() || getApproved(_tokenId) == _spender || isApprovedForAll(owner(), _spender));
     }
 
     // For minted tokens, use standard ERC721 logic
@@ -266,6 +273,9 @@ contract LazySovereignBatchMint is
     address tokenOwner = (isLazyToken && !ERC721Upgradeable._exists(tokenId) && !tokensBurned[tokenId])
       ? owner()
       : ownerOf(tokenId);
+    if (isLazyToken && !ERC721Upgradeable._exists(tokenId)) {
+      _tokenApprovalEpochs[tokenId] = _ownershipEpoch;
+    }
     emit Approval(tokenOwner, to, tokenId);
   }
 
@@ -277,14 +287,16 @@ contract LazySovereignBatchMint is
 
     bool exists;
     if (isLazyToken) {
-      // Lazy token exists only if actually minted
-      exists = ERC721Upgradeable._exists(_tokenId) && !tokensBurned[_tokenId];
+      exists = !tokensBurned[_tokenId];
     } else {
       // Regular token
       exists = ERC721Upgradeable._exists(_tokenId);
     }
 
     require(exists, "ERC721: approved query for nonexistent token");
+    if (isLazyToken && !ERC721Upgradeable._exists(_tokenId) && _tokenApprovalEpochs[_tokenId] != _ownershipEpoch) {
+      return address(0);
+    }
 
     return _tokenApprovals[_tokenId];
   }
