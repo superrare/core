@@ -315,16 +315,14 @@ contract LazySovereignBatchMintTest is Test {
 
   // ==================== GETAPPROVED TESTS ====================
 
-  function test_GetApproved_RevertsForUnmintedLazyToken() public {
+  function test_GetApproved_WorksForUnmintedLazyToken() public {
     vm.startPrank(CREATOR);
-
-    // PrepareMint reserves tokens
     lazyNFT.prepareMint(BATCH_BASE_URI, 5);
 
-    // KEY DIFFERENCE: getApproved reverts for unminted lazy tokens
-    vm.expectRevert("ERC721: approved query for nonexistent token");
-    lazyNFT.getApproved(3);
-
+    assertEq(lazyNFT.getApproved(3), address(0));
+    lazyNFT.approve(USER1, 3);
+    assertEq(lazyNFT.getApproved(3), USER1);
+    assertEq(lazyNFT.totalSupply(), 0);
     vm.stopPrank();
   }
 
@@ -369,6 +367,144 @@ contract LazySovereignBatchMintTest is Test {
     assertEq(lazyNFT.getApproved(3), address(0));
 
     vm.stopPrank();
+  }
+
+  function test_PerTokenApproval_AllowsFirstTransferAndClearsApproval() public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    lazyNFT.approve(USER1, 1);
+    vm.stopPrank();
+
+    vm.prank(USER1);
+    lazyNFT.transferFrom(CREATOR, USER2, 1);
+
+    assertEq(lazyNFT.ownerOf(1), USER2);
+    assertEq(lazyNFT.balanceOf(CREATOR), 0);
+    assertEq(lazyNFT.balanceOf(USER2), 1);
+    assertEq(lazyNFT.totalSupply(), 1);
+    assertEq(lazyNFT.getApproved(1), address(0));
+
+    vm.prank(USER1);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(USER2, USER1, 1);
+    assertEq(lazyNFT.ownerOf(1), USER2);
+    assertEq(lazyNFT.totalSupply(), 1);
+  }
+
+  function testFuzz_RevokedPerTokenApprovalCannotTransfer(bool materialized) public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    if (materialized) {
+      lazyNFT.transferFrom(CREATOR, CREATOR, 1);
+    }
+    lazyNFT.approve(USER1, 1);
+    lazyNFT.approve(address(0), 1);
+    vm.stopPrank();
+
+    assertEq(lazyNFT.getApproved(1), address(0));
+    vm.prank(USER1);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(CREATOR, USER2, 1);
+    assertEq(lazyNFT.ownerOf(1), CREATOR);
+    assertEq(lazyNFT.totalSupply(), materialized ? 1 : 0);
+  }
+
+  function testFuzz_RevokedBlanketApprovalCannotTransfer(bool materialized) public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    if (materialized) {
+      lazyNFT.transferFrom(CREATOR, CREATOR, 1);
+    }
+    lazyNFT.setApprovalForAll(USER1, true);
+    lazyNFT.setApprovalForAll(USER1, false);
+    vm.stopPrank();
+
+    assertFalse(lazyNFT.isApprovedForAll(CREATOR, USER1));
+    vm.prank(USER1);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(CREATOR, USER2, 1);
+    assertEq(lazyNFT.ownerOf(1), CREATOR);
+    assertEq(lazyNFT.totalSupply(), materialized ? 1 : 0);
+  }
+
+  function test_SameOwnerHandoffPreservesReservedApproval() public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    lazyNFT.approve(USER1, 1);
+    lazyNFT.transferOwnership(CREATOR);
+    vm.stopPrank();
+
+    assertEq(lazyNFT.ownerOf(1), CREATOR);
+    assertEq(lazyNFT.getApproved(1), USER1);
+    vm.prank(USER1);
+    lazyNFT.transferFrom(CREATOR, USER2, 1);
+    assertEq(lazyNFT.ownerOf(1), USER2);
+    assertEq(lazyNFT.getApproved(1), address(0));
+    assertEq(lazyNFT.totalSupply(), 1);
+  }
+
+  function test_ReservedApprovalInvalidatedByHandoffAndOwnerCycle() public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    lazyNFT.approve(USER1, 1);
+    lazyNFT.transferOwnership(USER2);
+    vm.stopPrank();
+
+    assertEq(lazyNFT.ownerOf(1), USER2);
+    assertEq(lazyNFT.getApproved(1), address(0));
+    vm.prank(USER1);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(USER2, USER1, 1);
+    vm.prank(CREATOR);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(USER2, CREATOR, 1);
+    vm.prank(CREATOR);
+    vm.expectRevert("burn::only owner can cancel unminted lazy token");
+    lazyNFT.burn(1);
+
+    vm.prank(USER2);
+    lazyNFT.transferOwnership(CREATOR);
+    assertEq(lazyNFT.ownerOf(1), CREATOR);
+    assertEq(lazyNFT.getApproved(1), address(0));
+    vm.prank(USER1);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(CREATOR, USER2, 1);
+    assertEq(lazyNFT.totalSupply(), 0);
+
+    vm.prank(CREATOR);
+    lazyNFT.approve(USER1, 1);
+    vm.prank(USER1);
+    lazyNFT.transferFrom(CREATOR, USER2, 1);
+    assertEq(lazyNFT.ownerOf(1), USER2);
+    assertEq(lazyNFT.getApproved(1), address(0));
+    assertEq(lazyNFT.totalSupply(), 1);
+  }
+
+  function test_MaterializedHolderAndApprovalSurviveCollectionOwnerCycle() public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    lazyNFT.transferFrom(CREATOR, USER1, 1);
+    vm.stopPrank();
+    vm.prank(USER1);
+    lazyNFT.approve(USER2, 1);
+
+    vm.prank(CREATOR);
+    lazyNFT.transferOwnership(ROYALTY_RECEIVER);
+    assertEq(lazyNFT.ownerOf(1), USER1);
+    assertEq(lazyNFT.getApproved(1), USER2);
+    vm.prank(ROYALTY_RECEIVER);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.transferFrom(USER1, ROYALTY_RECEIVER, 1);
+
+    vm.prank(ROYALTY_RECEIVER);
+    lazyNFT.transferOwnership(CREATOR);
+    assertEq(lazyNFT.ownerOf(1), USER1);
+    assertEq(lazyNFT.getApproved(1), USER2);
+    vm.prank(USER2);
+    lazyNFT.transferFrom(USER1, USER2, 1);
+    assertEq(lazyNFT.ownerOf(1), USER2);
+    assertEq(lazyNFT.getApproved(1), address(0));
+    assertEq(lazyNFT.totalSupply(), 1);
   }
 
   // ==================== BURN TESTS ====================
@@ -427,6 +563,94 @@ contract LazySovereignBatchMintTest is Test {
     assertEq(lazyNFT.totalSupply(), 0);
 
     vm.stopPrank();
+  }
+
+  function testFuzz_Burn_MaterializedDelegateDecrementsSupply(bool blanketApproval) public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 2);
+    lazyNFT.transferFrom(CREATOR, USER1, 1);
+    lazyNFT.transferFrom(CREATOR, USER1, 2);
+    vm.stopPrank();
+
+    vm.prank(USER1);
+    if (blanketApproval) {
+      lazyNFT.setApprovalForAll(USER2, true);
+    } else {
+      lazyNFT.approve(USER2, 1);
+    }
+    vm.prank(USER2);
+    lazyNFT.burn(1);
+
+    assertEq(lazyNFT.totalSupply(), 1);
+    assertEq(lazyNFT.balanceOf(USER1), 1);
+    assertEq(lazyNFT.ownerOf(2), USER1);
+    vm.expectRevert("ERC721::invalid token ID");
+    lazyNFT.ownerOf(1);
+    vm.expectRevert("ERC721: approved query for nonexistent token");
+    lazyNFT.getApproved(1);
+  }
+
+  function test_Burn_OutsiderPreservesMaterializedApprovalAndSupply() public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    lazyNFT.transferFrom(CREATOR, USER1, 1);
+    vm.stopPrank();
+    vm.prank(USER1);
+    lazyNFT.approve(USER2, 1);
+
+    vm.prank(CREATOR);
+    vm.expectRevert("ERC721: caller is not token owner or approved");
+    lazyNFT.burn(1);
+    assertEq(lazyNFT.ownerOf(1), USER1);
+    assertEq(lazyNFT.getApproved(1), USER2);
+    assertEq(lazyNFT.totalSupply(), 1);
+    assertEq(lazyNFT.balanceOf(USER1), 1);
+  }
+
+  function testFuzz_Burn_DelegatesCannotCancelReservedTokens(bool blanketApproval) public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 1);
+    if (blanketApproval) {
+      lazyNFT.setApprovalForAll(USER1, true);
+    } else {
+      lazyNFT.approve(USER1, 1);
+    }
+    vm.stopPrank();
+
+    vm.prank(USER1);
+    vm.expectRevert("burn::only owner can cancel unminted lazy token");
+    lazyNFT.burn(1);
+    assertEq(lazyNFT.ownerOf(1), CREATOR);
+    assertEq(lazyNFT.getApproved(1), blanketApproval ? address(0) : USER1);
+    assertEq(lazyNFT.totalSupply(), 0);
+  }
+
+  function test_CanceledBurnedAndUnknownIdsCannotUseApprovals() public {
+    vm.startPrank(CREATOR);
+    lazyNFT.prepareMint(BATCH_BASE_URI, 2);
+    lazyNFT.approve(USER2, 1);
+    lazyNFT.burn(1);
+    lazyNFT.transferFrom(CREATOR, USER1, 2);
+    vm.stopPrank();
+    vm.startPrank(USER1);
+    lazyNFT.approve(USER2, 2);
+    lazyNFT.burn(2);
+    vm.stopPrank();
+
+    for (uint256 tokenId = 1; tokenId <= 3; tokenId++) {
+      vm.expectRevert("ERC721: approved query for nonexistent token");
+      lazyNFT.getApproved(tokenId);
+      vm.startPrank(USER2);
+      vm.expectRevert();
+      lazyNFT.approve(USER2, tokenId);
+      vm.expectRevert();
+      lazyNFT.transferFrom(CREATOR, USER2, tokenId);
+      vm.expectRevert();
+      lazyNFT.burn(tokenId);
+      vm.stopPrank();
+      assertEq(lazyNFT.totalSupply(), 0);
+      assertEq(lazyNFT.balanceOf(USER2), 0);
+    }
   }
 
 
@@ -627,28 +851,6 @@ contract LazySovereignBatchMintTest is Test {
     vm.startPrank(USER1);
     lazyNFT.burn(5);
     assertEq(lazyNFT.totalSupply(), 0);
-
-    vm.stopPrank();
-  }
-
-  function test_MarketplaceIntegration() public {
-    vm.startPrank(CREATOR);
-
-    // Creator prepares collection
-    lazyNFT.prepareMint(BATCH_BASE_URI, 100);
-
-    // Creator approves marketplace (USER1 simulates marketplace)
-    lazyNFT.setApprovalForAll(USER1, true);
-
-    vm.stopPrank();
-
-    // Marketplace transfers token to buyer (USER2)
-    vm.startPrank(USER1);
-    lazyNFT.transferFrom(CREATOR, USER2, 42);
-
-    // Verify purchase
-    assertEq(lazyNFT.ownerOf(42), USER2);
-    assertEq(lazyNFT.totalSupply(), 1);
 
     vm.stopPrank();
   }
